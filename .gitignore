@@ -1,5 +1,5 @@
-backups
-configurations/**/archive
-configurations/**/batch
+config-backups
+configs/**/archive
+configs/**/batch
 downloads
 logs

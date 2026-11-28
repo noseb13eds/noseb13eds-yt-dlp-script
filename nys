@@ -6,10 +6,10 @@
 # (see https://github.com/yt-dlp/yt-dlp#update for more info)
 releaseChannel=""
 
-# target configurations (yt-dlp runs once for each configuration)
-declare -a configurations=("soundcloud/playlists" "soundcloud/albums" "soundcloud/tracks")
+# target configs (yt-dlp runs once for each config)
+declare -a configNames=("soundcloud/playlists")
 
-# download subdirectories ([CONFIGURATION]=SUBDIRECTORY)
+# download subdirectories (["CONFIGNAME"]=SUBDIRECTORY)
 declare -A downloadSubdirectories=(
     ["soundcloud/albums"]="soundcloud"
     ["soundcloud/tracks"]="soundcloud"
@@ -18,154 +18,339 @@ declare -A downloadSubdirectories=(
 )
 
 # directory paths
-declare -a logFileDirectories=("logs")                # contains log files
-declare -a configurationBackupDirectories=("backups") # contains configuration backup files
-configurationsDirectory="configurations"              # contains all configuration directories
-downloadsDirectory="downloads"                        # contains successful downloads, hashes and infodicts
+declare -a logFileDirectories=("logs")                 # contains log files
+declare -a configBackupDirectories=("config-backups")  # contains config backup files
+configsDirectory="configs"                             # contains all config directories
+downloadsDirectory="downloads"                         # contains successful downloads, hashes and infodicts
 
-# filename templates (resolved using printf)
-logFileBasename="nys-log.txt"                         # template to use for log filenames
-timestampTemplate="[%(%Y-%m-%d:%H%M%S)T]"             # template to use for timestamps appended to filenames
+# filename templates
+logFileBasename="nys-log.txt"                          # template to use for log filenames
+timestampTemplate="+%Y-%m-%d %I:%M:%S %p %Z"           # template to use for timestamps appended to filenames
 
-# file retention counts (max # of files saved)
-configFileBackupRetentionCount=30                     # retention count for config backup files
-logFileRetentionCount=30                              # retention count for log files
+# config backup retention count
+configBackupRetentionCount=1                           # max number of config backups saved
 
 # ----------------------------------------------------------------------------------------------------------------------
 
-# change present working directory to this script's location
-cd "$(dirname ${BASH_SOURCE[0]})"
+# LOG FILE HEADER FUNCTIONS --------------------------------------------------------------------------------------------
 
-# create log directories if they don't exist
-mkdir -p "${logFileDirectories[@]}"
+# replace header line with an updated value
+updateHeaderLine() {
+    sed -i -r "s| *\['$1'\] +$2:.*|$(printf "$headerLineFormat" "['$1']" "$2:" "$3")|" "${logFiles[@]}"
+}
 
-# printf the log file template and save it (-1 indicates explicit current date, not shell start time)
-if [[ $logFileBasename == *"."* ]]; then
-    printf -v "logFileNameWithTimestamp" ""${logFileBasename%.*}" "$timestampTemplate"."${logFileBasename##*.}"" -1
-else
-    printf -v "logFileNameWithTimestamp" ""$logFileBasename" "$timestampTemplate"" -1
-fi
+# update urls header line
+updateUrls() {
 
-# declare log file paths
-declare -a logFiles=("${logFileDirectories[@]/%//$logFileNameWithTimestamp}")
+    # read batch file urls from log file into array
+    mapfile -t urls <<<"$(sed -n "s/.* \[debug\] Batch file urls: \[\(.*\)\]$/\1/p" "${logFiles[0]}" | tail -"$2" \
+        | head -1 | sed "s/, /\n/")"
 
-# update yt-dlp if enabled (requires running script with root/admin permissions)
-if [ "${releaseChannel,,}" = "stable" ] || [ "${releaseChannel,,}" = "nightly" ] \
-    || [ "${releaseChannel,,}" = "master" ]; then
+    # create printf formatted string from urls array
+    newUrlHeaderValue="${urls[0]}"
+    for url in "${urls[@]:1}";
+    do
+        newUrlHeaderValue+="\n$(printf "$headerLineFormat" "" "" "$url")"
+    done
 
-    # yt-dlp update command
-    yt-dlp --update-to "${releaseChannel,,}" 2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
+    # update urls header line with formatted urls string
+    updateHeaderLine "$1" "URLs" "$newUrlHeaderValue"
 
-elif [ -n "$releaseChannel" ]; then
+}
 
-    # log error and exit if release channel is invalid
-    echo "release channel '$releaseChannel' does not exist, check script config and re-run" \
-        2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
-    exit 1
+# count newly downloaded media files and update downloads header line
+updateDownloadCount() {
+    downloadCount="$(find "$2" \
+        -type f -regextype posix-extended -regex ".*\.(aac|aiff|alac|flac|m4a|m4p|mp3|ogg|oga|mogg|opus|wav|wma|webm)" \
+        -newermt "@${configIdTimestamps["$1"]}" | wc -l)"
+    updateHeaderLine "$1" "downloads" "$downloadCount"
+}
 
-fi
+# update config status and set status header line
+updateConfigStatus() {
+    configStatuses["$1"]="$2"
+    updateHeaderLine "$1" "status" "$2"
+}
 
-# iterate through configuration files
-for configuration in "${configurations[@]}";
-do
+# set end time header line to current date/time
+updateEndTime() {
+    updateHeaderLine "$1" "end time" "$(date "+%Y-%m-%d %I:%M:%S %p %Z")"
+}
 
-    # initialize filepaths
-    configurationDirectory="$configurationsDirectory/$configuration"
-    downloadsSubdirectory="${downloadSubdirectories["$configuration"]}"
+# BACK UP CONFIG FILES FUNCTION ----------------------------------------------------------------------------------------
 
-    # yt-dlp execution time as # of seconds since epoch
-    ytDlpTimestamp="$(date "+%s")"
+backUpConfigFiles() {
 
-    # yt-dlp command
-    yt-dlp --paths "$downloadsDirectory/$downloadsSubdirectory" --config-locations "$configurationDirectory" \
-        2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
-
-    # hash downloaded files
-    find "$downloadsDirectory/$downloadsSubdirectory" \
-        -type f -not -name "*.md5" -newermt "@$ytDlpTimestamp" \
-        -exec sh -c "md5sum \"\$1\" | tee \"\$1.md5\"" -- "{}" \; \
-        2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
-
-    # back up any changed configuration files
-    for configurationBackupDirectory in "${configurationBackupDirectories[@]}";
+    # iterate through config backup directories
+    for configBackupDirectory in "${configBackupDirectories[@]}";
     do
 
         # read all config files into array (%P removes leading directory path, -d "" splits array on null chars)
-        mapfile -d "" configFiles < <(find "$configurationsDirectory" -type f -printf "%P\0")
+        mapfile -d "" configFiles < <(find "$configsDirectory" -type f -printf "%P\0")
 
         # back up config files if they changed since last backups were saved
         for configFile in "${configFiles[@]}";
         do
+
             # config file name/directory
             configFileName="$(basename "$configFile")"
             configFileDirectory="$(dirname "$configFile")"
 
             # create target backup directory if it doesn't exist
-            mkdir -p "$configurationBackupDirectory/$configFileDirectory"
+            mkdir -p "$configBackupDirectory/$configFileDirectory" \
+                2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
 
             # get the most recent config file backup
-            newestConfigFileBackup="$(find "$configurationBackupDirectory/$configFileDirectory" \
+            newestConfigFileBackup="$(find "$configBackupDirectory/$configFileDirectory" \
                 -maxdepth 1 -name "${configFileName%.*}*" -type f -printf "%T@ %p\n" \
                 | sort -n | cut -d' ' -f 2- | tail -n 1)"
 
             # if there is no backup, or if it differs from current config file, create new backup
             if [ -z "$newestConfigFileBackup" ] || \
-                ! cmp -s "$newestConfigFileBackup" "$configurationsDirectory/$configFile"; then
+                ! cmp -s "$newestConfigFileBackup" "$configsDirectory/$configFile"; then
 
-                # if filename contains file extension, add timestamp before extension
+                # add timestamp to file name before file extension
+                configFileWithTimestamp="${configFile%.*} [$(date "$timestampTemplate")]"
                 if [[ "$configFileName" == *"."* ]]; then
-                    printf -v "configFileWithTimestamp" ""${configFile%.*}" "$timestampTemplate"."${configFile##*.}"" -1
-                else
-                    printf -v "configFileWithTimestamp" ""$configFile" "$timestampTemplate"" -1
+                    configFileWithTimestamp+=".${configFile##*.}"
                 fi
 
                 # copy the current config file to the backup directory
-                cp -v "$configurationsDirectory/$configFile" "$configurationBackupDirectory/$configFileWithTimestamp" \
+                cp -v "$configsDirectory/$configFile" "$configBackupDirectory/$configFileWithTimestamp" \
                     2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
                     
             fi
-            
+
+            # count config backups
+            configBackupCount="$(find "$configBackupDirectory/$configFileDirectory" \
+                -maxdepth 1 -name "${configFileName%.*}*" -type f | wc -l)"
+
+            # if the number of config backups is higher than retention count, delete oldest backups
+            while [ "$configBackupCount" -gt "$configBackupRetentionCount" ]; do
+
+                # get oldest backup file
+                oldestConfigFileBackup="$(find "$configBackupDirectory/$configFileDirectory" \
+                    -maxdepth 1 -name "${configFileName%.*}*" -type f -printf "%T@ %p\n" \
+                    | sort -n | cut -d' ' -f 2- | head -n 1)"
+
+                # remove oldest backup file and decrement count
+                rm -frv "$oldestConfigFileBackup" 2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
+                ((configBackupCount--))
+
+            done
         done
+    done
+}
 
-        # count configuration backups
-        configFileBackupCount="$(find "$configurationBackupDirectory/$configFileDirectory" \
-            -maxdepth 1 -name "${configFileName%.*}*" -type f | wc -l)"
+# ----------------------------------------------------------------------------------------------------------------------
 
-        # if the number of config backups is higher than retention count, delete oldest backups
-        while [ "$configFileBackupCount" -gt "$configFileBackupRetentionCount" ]; do
+# SET LOGGING VARS -----------------------------------------------------------------------------------------------------
 
-            # get oldest backup file
-            oldestConfigFileBackup="$(find "$configurationBackupDirectory*" \
-                -maxdepth 1 -type d -printf "%T@ %p\n" | sort -n | cut -d' ' -f 2- | head -n 1)"
+# change present working directory to this script's location
+cd "$(dirname ${BASH_SOURCE[0]})" 2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
 
-            # remove oldest backup file and decrement count
-            rm -frv "$oldestConfigFileBackup" 2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
-            ((configurationBackupCount--))
+# create log directories if they don't exist
+mkdir -p "${logFileDirectories[@]}" 2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
 
-        done
+# set log file name with timestamp before extension
+logFileNameWithTimestamp="${logFileBasename%.*} [$(date "$timestampTemplate")]"
+if [[ $logFileBasename == *"."* ]]; then
+    logFileNameWithTimestamp+="."${logFileBasename##*.}""
+fi
 
+# declare log file paths
+declare -a logFiles=("${logFileDirectories[@]/%//$logFileNameWithTimestamp}")
+
+# ----------------------------------------------------------------------------------------------------------------------
+
+# SET CONFIG VARS ------------------------------------------------------------------------------------------------------
+
+# set config ids/statuses
+declare -a configIds=()
+declare -A configStatuses=()
+longestConfigIdLength=0
+
+# iterate through config indices
+for configIndex in "${!configNames[@]}"; do
+
+    # set config
+    configName="${configNames[$configIndex]}"
+
+    # check config naming conflicts
+    configNameConflictCount=0
+    for configNameWithExistingId in "${configNames[@]:0:$configIndex}";
+    do
+        if [ "$configName" = "$configNameWithExistingId" ]; then
+            ((configNameConflictCount++))
+        fi
     done
 
+    # set config id
+    configId="$configName"
+    if [[ "$configNameConflictCount" -gt "0" ]]; then
+        configId+="-$configNameConflictCount"
+    else
+
+    # get longest config id
+    if [[ "${#configId}" -gt "$longestConfigIdLength" ]]; then
+        longestConfigIdLength="${#configId}"
+    fi
+
+    # set config id and update status
+    configIds+=("$configId")
+    configStatuses["$configId"]="QUEUED"
+    
 done
 
-# remove oldest log file if log file count is over log file retention count
-for pathToLogFilesDirectory in "${logFileDirectories[@]}";
+# ----------------------------------------------------------------------------------------------------------------------
+
+# LOG FILE HEADER ------------------------------------------------------------------------------------------------------
+
+# set config line format
+headerLineFormat="  %-"$((longestConfigIdLength+4))"s  %-11s  %s\n"
+
+# print first line of header
+printf " RESULTS ==========================================================================================\n\n" \
+    | tee -a "${logFiles[@]}" 2>&1
+
+# print header content for each config id
+for configId in "${configIds[@]}";
+do
+    printf "$headerLineFormat" "['$configId']" "status:" "${configStatuses["$configId"]}" | tee -a "${logFiles[@]}" 2>&1
+    printf "$headerLineFormat" "['$configId']" "start time:" | tee -a "${logFiles[@]}" 2>&1
+    printf "$headerLineFormat" "['$configId']" "end time:" | tee -a "${logFiles[@]}" 2>&1
+    printf "$headerLineFormat" "['$configId']" "downloads:" | tee -a "${logFiles[@]}" 2>&1
+    printf "$headerLineFormat" "['$configId']" "URLs:" | tee -a "${logFiles[@]}" 2>&1
+    echo | tee -a "${logFiles[@]}" 2>&1
+done
+
+# print last line of header
+echo "====================================================================================================" \
+    | tee -a "${logFiles[@]}" 2>&1
+
+# ----------------------------------------------------------------------------------------------------------------------
+
+# UPDATE YT-DLP --------------------------------------------------------------------------------------------------------
+
+
+# update yt-dlp if release channel isn't blank
+if [ -n "$releaseChannel" ]; then
+    ( set -o pipefail; yt-dlp --update-to "${releaseChannel,,}" 2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1 )
+    ytDlpExitStatus="$?"
+    if [ "$ytDlpExitStatus" != "0" ]; then
+        exit "$ytDlpExitStatus"
+    fi
+fi
+
+# ----------------------------------------------------------------------------------------------------------------------
+
+# CLEANUP FUNCTION -----------------------------------------------------------------------------------------------------
+
+cleanup() {
+
+    # set status and reset trap
+    status="$?"
+    trap "" EXIT INT TERM
+
+    # set starting batch file urls line number
+    batchFileUrlsLine=1
+
+    # iterate through config ids backwards
+    for configIdIndex in "${!configIds[@]}";
+    do
+
+        # set config id and status
+        configId="${configIds["$((${#configIds[@]}-($configIdIndex+1)))"]}"
+        configStatus="${configStatuses["$configId"]}"
+
+        # update status header lines
+        if [ "$configStatus" = "QUEUED" ]; then
+            updateConfigStatus "$configId" "NOT STARTED"
+        else
+
+            # update status and end time if status is "STARTED" or "HASHING"
+            if [ "$configStatus" = "STARTED" ] || [ "$configStatus" = "HASHING" ]; then
+
+                # update urls and download count if status is "STARTED"
+                if [ "$configStatus" = "STARTED" ]; then
+                    updateUrls "$configId" "$batchFileUrlsLine"
+                    updateDownloadCount "$configId" "$downloadsDirectory/${downloadSubdirectories["$configName"]}"
+                fi
+
+                # update status/end time header lines
+                updateConfigStatus "$configId" "INTERRUPTED"
+                updateEndTime "$configId"
+
+            fi
+
+            # increment batch file urls line number
+            ((batchFileUrlsLine++))
+
+        fi
+    done
+
+    # back up config files and exit
+    backUpConfigFiles
+    exit "$status"
+
+}
+
+# trap exit signals and call cleanup
+trap cleanup EXIT INT TERM
+
+# ----------------------------------------------------------------------------------------------------------------------
+
+# RUN YT-DLP FOR EACH CONFIG -------------------------------------------------------------------------------------------
+
+# iterate through config files
+declare -A configIdTimestamps=()
+for configIndex in "${!configNames[@]}";
 do
 
-    # count number of log files
-    logFileCount="$(find "$pathToLogFilesDirectory" -maxdepth 1 -type f -not -name ".gitignore" | wc -l)"
+    # set config name nad config id
+    configName="${configNames[$configIndex]}"
+    configId="${configIds[$configIndex]}"
 
-    # if the number of log files is higher than retention count, delete oldest log files
-    while [ "$logFileCount" -gt "$logFileRetentionCount" ]; do
+    # initialize filepaths
+    configDirectory="$configsDirectory/$configName"
+    downloadsSubdirectory="${downloadSubdirectories["$configName"]}"
 
-        # get oldest log file
-        oldestLogFile="$(find "$pathToLogFilesDirectory" -maxdepth 1 -type f -printf "%T@ %p\n" \
-            | sort -n | cut -d' ' -f 2- | head -n 1)"
+    # yt-dlp execution time as # of seconds since epoch
+    configIdTimestamp="$(date "+%s")"
+    configIdTimestamps["$configId"]=("$configIdTimestamp")
 
-        # remove oldest log file and decrement count
-        rm -v -f "$oldestLogFile" 2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
-        ((logFileCount--))
+    # update status and start time
+    updateConfigStatus "$configId" "STARTED"
+    updateHeaderLine "$configId" "start time" "$(date -d "@$configIdTimestamp" "+%Y-%m-%d %I:%M:%S %p %Z")"
 
-    done
+    # run yt-dlp command and set exit status
+    ( set -o pipefail; \
+        yt-dlp --paths "$downloadsDirectory/$downloadsSubdirectory" --config-locations "$configDirectory" \
+        2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1 )
+    ytDlpExitStatus="$?"
+
+    # update urls and downloads header lines
+    updateUrls "$configId" "1"
+    updateDownloadCount "$configId" "$downloadsDirectory/$downloadsSubdirectory"
+
+    # update status and hash downloaded files
+    updateConfigStatus "$configId" "HASHING"
+    find "$downloadsDirectory/$downloadsSubdirectory" \
+        -type f -not -name "*.md5" -newermt "@$configIdTimestamp" \
+        -exec sh -c "md5sum \"\$1\" | tee \"\$1.md5\"" -- "{}" \; \
+        2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
+
+    # update end time and final status
+    updateEndTime "$configId"
+    if [ "$ytDlpExitStatus" = 0 ]; then
+        updateConfigStatus "$configId" "SUCCESS"
+    else
+        updateConfigStatus "$configId" "ERROR"
+    fi
+
+    # back up any changed config files
+    backUpConfigFiles
 
 done
+
+# ----------------------------------------------------------------------------------------------------------------------
