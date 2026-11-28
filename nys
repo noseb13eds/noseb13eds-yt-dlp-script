@@ -60,9 +60,12 @@ updateUrls() {
 
 # count newly downloaded media files and update downloads header line
 updateDownloadCount() {
-    downloadCount="$(find "$2" \
-        -type f -regextype posix-extended -regex ".*\.(aac|aiff|alac|flac|m4a|m4p|mp3|ogg|oga|mogg|opus|wav|wma|webm)" \
-        -newermt "@${configIdTimestamps["$1"]}" | wc -l)"
+    downloadCount=0
+    if [ -d "$2" ]; then
+        downloadCount="$(find "$2" \
+            -type f -regextype posix-extended -regex ".*\.(aac|aiff|alac|flac|m4a|m4p|mp3|ogg|oga|mogg|opus|wav|wma|webm)" \
+            -newermt "@${configIdTimestamps["$1"]}" | wc -l)"
+    fi
     updateHeaderLine "$1" "downloads" "$downloadCount"
 }
 
@@ -171,7 +174,8 @@ declare -A configStatuses=()
 longestConfigIdLength=0
 
 # iterate through config indices
-for configIndex in "${!configNames[@]}"; do
+for configIndex in "${!configNames[@]}";
+do
 
     # set config
     configName="${configNames[$configIndex]}"
@@ -189,7 +193,7 @@ for configIndex in "${!configNames[@]}"; do
     configId="$configName"
     if [[ "$configNameConflictCount" -gt "0" ]]; then
         configId+="-$configNameConflictCount"
-    else
+    fi
 
     # get longest config id
     if [[ "${#configId}" -gt "$longestConfigIdLength" ]]; then
@@ -232,7 +236,6 @@ echo "==========================================================================
 
 # UPDATE YT-DLP --------------------------------------------------------------------------------------------------------
 
-
 # update yt-dlp if release channel isn't blank
 if [ -n "$releaseChannel" ]; then
     ( set -o pipefail; yt-dlp --update-to "${releaseChannel,,}" 2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1 )
@@ -246,10 +249,11 @@ fi
 
 # CLEANUP FUNCTION -----------------------------------------------------------------------------------------------------
 
+backUpConfigFilesBeforeExiting=true
 cleanup() {
 
     # set status and reset trap
-    status="$?"
+    exitCode="$?"
     trap "" EXIT INT TERM
 
     # set starting batch file urls line number
@@ -290,8 +294,11 @@ cleanup() {
     done
 
     # back up config files and exit
-    backUpConfigFiles
-    exit "$status"
+    if [ "$backUpConfigFilesBeforeExiting" = true ]; then
+        backUpConfigFiles
+    fi
+    echo "exit code: $exitCode" 2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
+    exit "$exitCode"
 
 }
 
@@ -317,7 +324,7 @@ do
 
     # yt-dlp execution time as # of seconds since epoch
     configIdTimestamp="$(date "+%s")"
-    configIdTimestamps["$configId"]=("$configIdTimestamp")
+    configIdTimestamps["$configId"]="$configIdTimestamp"
 
     # update status and start time
     updateConfigStatus "$configId" "STARTED"
@@ -352,5 +359,8 @@ do
     backUpConfigFiles
 
 done
+
+backUpConfigFilesBeforeExiting=false
+cleanup
 
 # ----------------------------------------------------------------------------------------------------------------------
