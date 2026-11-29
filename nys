@@ -7,7 +7,7 @@
 releaseChannel=""
 
 # target configs (yt-dlp runs once for each config)
-declare -a configNames=("soundcloud/playlists")
+declare -a configNames=("soundcloud/playlists" "soundcloud/albums" "soundcloud/tracks")
 
 # download subdirectories (["CONFIGNAME"]=SUBDIRECTORY)
 declare -A downloadSubdirectories=(
@@ -28,7 +28,7 @@ logFileBasename="nys-log.txt"                          # template to use for log
 timestampTemplate="+%Y-%m-%d %I:%M:%S %p %Z"           # template to use for timestamps appended to filenames
 
 # config backup retention count
-configBackupRetentionCount=1                           # max number of config backups saved
+configBackupRetentionCount=20                          # max number of config backups saved
 
 # ----------------------------------------------------------------------------------------------------------------------
 
@@ -63,7 +63,8 @@ updateDownloadCount() {
     downloadCount=0
     if [ -d "$2" ]; then
         downloadCount="$(find "$2" \
-            -type f -regextype posix-extended -regex ".*\.(aac|aiff|alac|flac|m4a|m4p|mp3|ogg|oga|mogg|opus|wav|wma|webm)" \
+            -type f -regextype posix-extended \
+            -regex ".*\.(aac|aiff|alac|flac|m4a|m4p|mp3|ogg|oga|mogg|opus|wav|wma|webm)" \
             -newermt "@${configIdTimestamps["$1"]}" | wc -l)"
     fi
     updateHeaderLine "$1" "downloads" "$downloadCount"
@@ -100,8 +101,7 @@ backUpConfigFiles() {
             configFileDirectory="$(dirname "$configFile")"
 
             # create target backup directory if it doesn't exist
-            mkdir -p "$configBackupDirectory/$configFileDirectory" \
-                2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
+            mkdir -p "$configBackupDirectory/$configFileDirectory" 2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
 
             # get the most recent config file backup
             newestConfigFileBackup="$(find "$configBackupDirectory/$configFileDirectory" \
@@ -360,6 +360,7 @@ do
 
 done
 
+# call cleanup without backing up config files again
 backUpConfigFilesBeforeExiting=false
 cleanup
 
