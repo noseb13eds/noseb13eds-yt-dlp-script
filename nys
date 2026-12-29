@@ -7,13 +7,12 @@
 releaseChannel=""
 
 # target configs (yt-dlp runs once for each config)
-declare -a configNames=("soundcloud/playlists" "soundcloud/albums" "soundcloud/tracks")
+declare -a configNames=("soundcloud/sets" "soundcloud/tracks")
 
 # download subdirectories (["CONFIGNAME"]=SUBDIRECTORY)
 declare -A downloadSubdirectories=(
-    ["soundcloud/albums"]="soundcloud"
+    ["soundcloud/sets"]="soundcloud"
     ["soundcloud/tracks"]="soundcloud"
-    ["soundcloud/playlists"]="soundcloud"
     ["youtube"]="youtube"
 )
 
@@ -25,7 +24,7 @@ downloadsDirectory="downloads"                         # contains successful dow
 
 # filename templates
 logFileBasename="nys-log.txt"                          # template to use for log filenames
-timestampTemplate="+%Y-%m-%d %I:%M:%S %p %Z"           # template to use for timestamps appended to filenames
+timestampTemplate="+%Y-%m-%d %H:%M:%S"                 # template to use for timestamps appended to filenames
 
 # config backup retention count
 configBackupRetentionCount=20                          # max number of config backups saved
@@ -78,7 +77,7 @@ updateConfigStatus() {
 
 # set end time header line to current date/time
 updateEndTime() {
-    updateHeaderLine "$1" "end time" "$(date "+%Y-%m-%d %I:%M:%S %p %Z")"
+    updateHeaderLine "$1" "end time" "$(date "$timestampTemplate")"
 }
 
 # BACK UP CONFIG FILES FUNCTION ----------------------------------------------------------------------------------------
@@ -328,7 +327,7 @@ do
 
     # update status and start time
     updateConfigStatus "$configId" "STARTED"
-    updateHeaderLine "$configId" "start time" "$(date -d "@$configIdTimestamp" "+%Y-%m-%d %I:%M:%S %p %Z")"
+    updateHeaderLine "$configId" "start time" "$(date -d "@$configIdTimestamp" "$timestampTemplate")"
 
     # run yt-dlp command and set exit status
     ( set -o pipefail; \
@@ -342,9 +341,11 @@ do
 
     # update status and hash downloaded files
     updateConfigStatus "$configId" "HASHING"
+    commandString="mkdir -p \"\$(dirname \"\$1\")/../hashes && md5sum \"\$1\" \
+        | tee \"\$(dirname \"\$1\")/../hashes/\$(basename \"\$1\").md5\""
     find "$downloadsDirectory/$downloadsSubdirectory" \
         -type f -not -name "*.md5" -newermt "@$configIdTimestamp" \
-        -exec sh -c "md5sum \"\$1\" | tee \"\$1.md5\"" -- "{}" \; \
+        -exec sh -c "$commandString" -- "{}" \; \
         2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
 
     # update end time and final status
