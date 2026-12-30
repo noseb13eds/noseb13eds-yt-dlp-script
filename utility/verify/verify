@@ -42,7 +42,7 @@ fi
 
 
 # Directory containing the files to be renamed
-targetDirectory="../../downloads/"
+targetDirectory="../../"
 
 
 

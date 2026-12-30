@@ -341,8 +341,8 @@ do
 
     # update status and hash downloaded files
     updateConfigStatus "$configId" "HASHING"
-    commandString="mkdir -p \"\$(dirname \"\$1\")/../hashes && md5sum \"\$1\" \
-        | tee \"\$(dirname \"\$1\")/../hashes/\$(basename \"\$1\").md5\""
+    commandString="mkdir -p \"\$(dirname \"\$1\")/hashes\" && md5sum \"\$1\" \
+        | tee \"\$(dirname \"\$1\")/hashes/\$(basename \"\$1\").md5\""
     find "$downloadsDirectory/$downloadsSubdirectory" \
         -type f -not -name "*.md5" -newermt "@$configIdTimestamp" \
         -exec sh -c "$commandString" -- "{}" \; \
