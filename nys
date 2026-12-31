@@ -344,7 +344,7 @@ do
     commandString="mkdir -p \"\$(dirname \"\$1\")/hashes\" && md5sum \"\$1\" \
         | tee \"\$(dirname \"\$1\")/hashes/\$(basename \"\$1\").md5\""
     find "$downloadsDirectory/$downloadsSubdirectory" \
-        -type f -not -name "*.md5" -newermt "@$configIdTimestamp" \
+        -type f -not -name "*.md5" -not -name "archive" -newermt "@$configIdTimestamp" \
         -exec sh -c "$commandString" -- "{}" \; \
         2>&1 | ts 2>&1 | tee -a "${logFiles[@]}" 2>&1
 
